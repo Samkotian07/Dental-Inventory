@@ -43,7 +43,10 @@ function normalizeStock(item) {
     returnedLocation: item.returnedLocation || "",
     lotNo: item.lotNo || item.lot_no || "",
     expiry: item.expiry || item.expiryDate || item.expiry_date || "",
-    invoiceNo: item.invoiceNo || item.invoice_no || "",
+    invoiceNo: item.lastInvoiceNo || item.last_invoice_no || item.invoiceNo || item.invoice_no || "-",
+    lastInvoiceNo: item.lastInvoiceNo || item.last_invoice_no || "",
+    lastUnitPrice: Number(item.lastUnitPrice ?? item.last_unit_price ?? 0),
+    lastTotalValue: Number(item.lastTotalValue ?? item.last_total_value ?? 0),
     size: item.size || item.groupSize || "",
     lowStockThreshold: item.lowStockThreshold ?? 10,
     isActive: item.isActive !== undefined ? Boolean(item.isActive) : (item.is_active !== undefined ? Boolean(item.is_active) : (item.status !== "inactive")),
@@ -711,10 +714,17 @@ export function InventoryProvider({ children }) {
 
   const bulkReceiveStock = async (rows) => {
     try {
+      const payload = (rows || []).map((r) => ({
+        ...r,
+        unitPrice: Number(r.unitPrice ?? r.unit_price ?? 0) || 0,
+        gstPercent: r.gstPercent === "" || r.gstPercent === undefined ? (r.gst_percent ?? 5) : Number(r.gstPercent),
+        discountAmount: Number(r.discountAmount ?? r.discount_amount ?? 0) || 0,
+        discountType: r.discountType || r.discount_type || "flat",
+      }));
       const res = await fetch(`${API_URL}/inventory/bulk-receive`, {
         method: "POST",
         headers: getAuthHeaders(),
-        body: JSON.stringify(rows),
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (json.success) {

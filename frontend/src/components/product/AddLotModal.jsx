@@ -3,6 +3,8 @@ import Modal from "../common/Modal";
 import { Package, RotateCcw } from "lucide-react";
 import Input from "../common/Input";
 import Button from "../common/Button";
+import FinancialInputs from "../FinancialInputs";
+import { calculateTotals } from "../../utils/calculateTotals";
 import { toast } from "sonner";
 import { useInventory } from "../../context/InventoryContext.jsx";
 
@@ -16,6 +18,10 @@ export default function AddLotModal({ product, onClose, onSaved }) {
     invoiceNo: "",
     creditNoteNo: "",
     expiryDate: "",
+    unitPrice: 0,
+    gstPercent: 5,
+    discountValue: 0,
+    discountType: "flat",
   });
 
   const update = (k, v) => setForm((prev) => ({ ...prev, [k]: v }));
@@ -26,6 +32,13 @@ export default function AddLotModal({ product, onClose, onSaved }) {
   const handleSave = async () => {
     if (!canSubmit) return;
     setSubmitting(true);
+      const totals = calculateTotals(
+      form.quantity,
+      form.unitPrice,
+      form.gstPercent,
+      form.discountValue,
+      form.discountType
+    );
     const fn = stockType === "returned" ? receiveReturnedStock : receiveStock;
     const result = await fn({
       ref_no: product.refNo,
@@ -34,6 +47,10 @@ export default function AddLotModal({ product, onClose, onSaved }) {
       invoice_no: form.invoiceNo.trim() || null,
       credit_note_no: form.creditNoteNo.trim() || null,
       expiry_date: form.expiryDate || null,
+      unit_price: Number(form.unitPrice) || 0,
+      gst_percent: form.gstPercent === "" || form.gstPercent === undefined ? 5 : Number(form.gstPercent),
+      discount_amount: Number(totals.discountAmount) || 0,
+      total_value: Number(totals.totalValue) || 0,
       product_name: product.productName,
       category: product.category,
       size: product.size,
@@ -55,11 +72,28 @@ export default function AddLotModal({ product, onClose, onSaved }) {
         {product.productName}
       </div>
 
-      <div className="modal__field">
-        <label style={{ display: "block", marginBottom: 8, fontWeight: 600, fontSize: 13, color: "var(--ink, #374151)" }}>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 12,
+          marginBottom: 14,
+        }}
+      >
+        <label
+          style={{
+            margin: 0,
+            fontWeight: 600,
+            fontSize: 12.5,
+            color: "var(--ink-soft, #64748b)",
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+          }}
+        >
           Stock Type
         </label>
-        <div className="stock-type-selector" style={{ maxWidth: "100%" }}>
+        <div className="stock-type-selector" style={{ flex: 1, maxWidth: "none" }}>
           <button
             type="button"
             onClick={() => setStockType("fresh")}
@@ -113,6 +147,15 @@ export default function AddLotModal({ product, onClose, onSaved }) {
         <label>Expiry Date</label>
         <Input type="date" value={form.expiryDate} onChange={(e) => update("expiryDate", e.target.value)} />
       </div>
+
+      {stockType === "fresh" && (
+        <div className="modal__field">
+          <FinancialInputs
+            formData={form}
+            setFormData={setForm}
+          />
+        </div>
+      )}
 
       <div className="modal__actions">
         <Button variant="secondary" onClick={onClose} disabled={submitting}>Cancel</Button>

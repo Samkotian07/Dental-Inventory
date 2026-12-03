@@ -122,6 +122,19 @@ export default function ReturnItemModal({
       return;
     }
 
+    const stickerHtml = `
+      <div class="sticker">
+        <div class="qr-box">${qrSvgHtml}</div>
+        <div class="info">
+          <div class="info-line"><b>Ref:</b> ${refNo || "—"}</div>
+          <div class="info-line"><b>Size:</b> ${size}</div>
+          <div class="info-line"><b>Returned:</b> ${returnDate}</div>
+          <div class="info-line"><b>Last:</b> ${lastStudent}</div>
+          <div class="info-line"><b>Cycle:</b> ${cycleCount}</div>
+        </div>
+      </div>
+    `;
+
     printWindow.document.write(`
       <!DOCTYPE html>
       <html>
@@ -129,21 +142,31 @@ export default function ReturnItemModal({
           <title>PRINT STICKER - ${productName}</title>
           <style>
             @page {
-              size: 50mm 25mm;
+              size: 102mm 25mm;
               margin: 0;
             }
             * { box-sizing: border-box; }
             html, body {
               margin: 0;
               padding: 0;
-              width: 50mm;
+              width: 102mm;
               height: 25mm;
               font-family: Arial, sans-serif;
               color: #000;
+              overflow: hidden;
+            }
+            .sticker-row {
+              width: 102mm;
+              height: 25mm;
+              display: flex;
+              align-items: center;
+              gap: 2mm;
+              background: white;
             }
             .sticker {
               width: 50mm;
               height: 25mm;
+              flex-shrink: 0;
               display: flex;
               align-items: center;
               gap: 2mm;
@@ -182,15 +205,9 @@ export default function ReturnItemModal({
           </style>
         </head>
         <body>
-          <div class="sticker">
-            <div class="qr-box">${qrSvgHtml}</div>
-            <div class="info">
-              <div class="info-line"><b>Ref:</b> ${refNo || "—"}</div>
-              <div class="info-line"><b>Size:</b> ${size}</div>
-              <div class="info-line"><b>Returned:</b> ${returnDate}</div>
-              <div class="info-line"><b>Last:</b> ${lastStudent}</div>
-              <div class="info-line"><b>Cycle:</b> ${cycleCount}</div>
-            </div>
+          <div class="sticker-row">
+            ${stickerHtml}
+            ${stickerHtml}
           </div>
           <script>
             window.onload = function() {

@@ -7,6 +7,8 @@ import Input from "./common/Input";
 import Badge from "./common/Badge";
 import Modal from "./common/Modal";
 import DashboardHeader from "./dashboard/DashboardHeader.jsx";
+import FinancialInputs from "./FinancialInputs";
+import { calculateTotals } from "../utils/calculateTotals";
 import { CATEGORIES } from "./utils/constants";
 import { toast } from "sonner";
 import { useMenuClick } from "./Layout.jsx";
@@ -182,6 +184,10 @@ export default function StockInsertion() {
     expiryDate: "",
     freshLocation: "",
     returnedLocation: "",
+    unitPrice: 0,
+    gstPercent: 5,
+    discountValue: 0,
+    discountType: "flat",
   };
 
   const [form, setForm] = useState(emptyForm);
@@ -216,7 +222,14 @@ export default function StockInsertion() {
 
     setIsSubmitting(true);
     const fn = stockType === "returned" ? receiveReturnedStock : receiveStock;
-    const result = await fn({
+    const totals = calculateTotals(
+      form.quantity,
+      form.unitPrice,
+      form.gstPercent,
+      form.discountValue,
+      form.discountType
+    );
+    const payload = {
       ref_no: form.refNo,
       lot_no: form.lotNo,
       quantity: Number(form.quantity),
@@ -229,7 +242,14 @@ export default function StockInsertion() {
       company_name: form.companyName,
       fresh_location: form.freshLocation || null,
       returned_location: form.returnedLocation || null,
-    });
+    };
+    if (stockType === "fresh") {
+      payload.unit_price = Number(form.unitPrice) || 0;
+      payload.gst_percent = form.gstPercent === "" || form.gstPercent === undefined ? 5 : Number(form.gstPercent);
+      payload.discount_amount = Number(totals.discountAmount) || 0;
+      payload.total_value = Number(totals.totalValue) || 0;
+    }
+    const result = await fn(payload);
     setIsSubmitting(false);
 
     if (result.success) {
@@ -256,12 +276,53 @@ export default function StockInsertion() {
         }
         const jsonData = XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
 
-        const validated = jsonData.map((row) => {
+        const validated = jsonData.map((rawRow) => {
+          const r = {};
+          Object.keys(rawRow).forEach((k) => {
+            r[String(k).trim()] = rawRow[k];
+          });
+
+          const rawExpiry = r["Expiry"] ?? r["expiryDate"] ?? r["expiry_date"] ?? r["expiry"] ?? "";
+          let expiryDate = "";
+          if (typeof rawExpiry === "number" && rawExpiry > 0 && XLSX.SSF?.parse_date_code) {
+            const parsed = XLSX.SSF.parse_date_code(rawExpiry);
+            if (parsed && parsed.y && parsed.m && parsed.d) {
+              expiryDate = `${parsed.y}-${String(parsed.m).padStart(2, "0")}-${String(parsed.d).padStart(2, "0")}`;
+            }
+          } else {
+            expiryDate = String(rawExpiry || "").trim();
+          }
+
+          const rawGst = r["GST %"] ?? r["gstPercent"] ?? r["gst_percent"];
+          const rawDiscountType = String(
+            r["Discount Type (flat/percent)"] ?? r["Discount Type"] ?? r["discountType"] ?? r["discount_type"] ?? "flat"
+          ).trim().toLowerCase();
+
+          const normalized = {
+            refNo: String(r["Ref No"] ?? r["refNo"] ?? r["ref_no"] ?? "").trim(),
+            lotNo: String(r["Lot No"] ?? r["lotNo"] ?? r["lot_no"] ?? "").trim(),
+            quantity: r["Qty"] ?? r["quantity"] ?? r["qty"] ?? "",
+            expiryDate,
+            invoiceNumber: String(r["Invoice No"] ?? r["invoiceNumber"] ?? r["invoiceNo"] ?? r["invoice_no"] ?? "").trim(),
+            creditNoteNumber: String(r["Credit Note No"] ?? r["creditNoteNumber"] ?? r["creditNoteNo"] ?? r["credit_note_no"] ?? "").trim(),
+            productName: String(r["Product Name"] ?? r["productName"] ?? r["product_name"] ?? "").trim(),
+            category: String(r["Category"] ?? r["category"] ?? "").trim(),
+            companyName: String(r["Company Name"] ?? r["companyName"] ?? r["company_name"] ?? "").trim(),
+            size: String(r["Size"] ?? r["size"] ?? "").trim(),
+            freshLocation: String(r["Fresh Location"] ?? r["freshLocation"] ?? r["fresh_location"] ?? "").trim(),
+            returnedLocation: String(r["Returned Location"] ?? r["returnedLocation"] ?? r["returned_location"] ?? "").trim(),
+            unitPrice: Number(r["Unit Price"] ?? r["unitPrice"] ?? r["unit_price"]) || 0,
+            gstPercent: rawGst === "" || rawGst === undefined ? 5 : Number(rawGst),
+            discountAmount: Number(r["Discount"] ?? r["discountAmount"] ?? r["discount_amount"] ?? r["discount"]) || 0,
+            discountType: rawDiscountType === "percent" || rawDiscountType === "%" ? "percent" : "flat",
+          };
+          if (Number.isNaN(normalized.gstPercent)) normalized.gstPercent = 5;
+
           const errors = [];
-          if (!row.refNo) errors.push("Missing refNo");
-          if (!row.lotNo) errors.push("Missing lotNo");
-          if (!row.quantity || Number(row.quantity) < 1) errors.push("Missing/invalid quantity");
-          return { ...row, _errors: errors };
+          if (!normalized.refNo) errors.push("Missing Ref No");
+          if (!normalized.lotNo) errors.push("Missing Lot No");
+          if (!normalized.quantity || Number(normalized.quantity) < 1) errors.push("Missing/invalid Qty");
+          return { ...normalized, _errors: errors };
         });
 
         setCsvPreview(validated);
@@ -302,6 +363,10 @@ export default function StockInsertion() {
       company_name: r.companyName,
       fresh_location: r.freshLocation || null,
       returned_location: r.returnedLocation || null,
+      unitPrice: Number(r.unitPrice) || 0,
+      gstPercent: r.gstPercent === "" || r.gstPercent === undefined ? 5 : Number(r.gstPercent),
+      discountAmount: Number(r.discountAmount) || 0,
+      discountType: r.discountType || "flat",
     }));
 
     setIsSubmitting(true);
@@ -346,23 +411,28 @@ export default function StockInsertion() {
   const downloadTemplate = () => {
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet([{
-  invoiceNumber: "",
-  creditNoteNumber: "",
-  refNo: "",
-  category: "",
-  companyName: "",
-  productName: "",
-  size: "",
-  lotNo: "",
-  quantity: "",
-  expiryDate: "",
-  freshLocation: "",
-  returnedLocation: "",
-}]);
+      "Ref No": "",
+      "Lot No": "",
+      "Qty": "",
+      "Expiry": "",
+      "Invoice No": "",
+      "Unit Price": "",
+      "GST %": 5,
+      "Discount": 0,
+      "Discount Type (flat/percent)": "flat",
+      "Credit Note No": "",
+      "Product Name": "",
+      "Category": "",
+      "Company Name": "",
+      "Size": "",
+      "Fresh Location": "",
+      "Returned Location": "",
+    }]);
     ws["!cols"] = [
-      { wch: 18 }, { wch: 18 }, { wch: 12 }, { wch: 15 },
-      { wch: 22 }, { wch: 25 }, { wch: 12 }, { wch: 15 },
-      { wch: 10 }, { wch: 15 }, { wch: 18 }, { wch: 18 },
+      { wch: 14 }, { wch: 16 }, { wch: 10 }, { wch: 14 },
+      { wch: 18 }, { wch: 14 }, { wch: 10 }, { wch: 12 },
+      { wch: 28 }, { wch: 18 }, { wch: 24 }, { wch: 16 },
+      { wch: 20 }, { wch: 12 }, { wch: 18 }, { wch: 18 },
     ];
     XLSX.utils.book_append_sheet(wb, ws, "Inventory");
     const wbout = XLSX.write(wb, { bookType: "xlsx", type: "array" });
@@ -528,6 +598,12 @@ export default function StockInsertion() {
               </div>
             </div>
 
+            {stockType === "fresh" && (
+              <div style={{ marginTop: 16 }}>
+                <FinancialInputs formData={form} setFormData={setForm} />
+              </div>
+            )}
+
             <div className="si-new-actions">
               <Button onClick={handleNewSubmit} className="si-add-btn" disabled={isSubmitting}>
                 <PlusCircle size={16} /> {isSubmitting ? "Adding..." : `Add ${form.quantity ? `${form.quantity} Unit(s)` : "Item"}`}
@@ -608,7 +684,7 @@ export default function StockInsertion() {
                 <table className="si-preview-table">
                   <thead>
                     <tr className="si-preview-header">
-                      {["Status", "Ref No", "Invoice #", "Credit Note", "Product", "Category", "Company", "Size", "Lot No", "Qty", "Expiry", "Fresh Loc", "Returned Loc"].map((h) => (
+                      {["Status", "Ref No", "Invoice #", "Credit Note", "Product", "Category", "Company", "Size", "Lot No", "Qty", "Expiry", "Unit Price", "GST %", "Discount", "Fresh Loc", "Returned Loc"].map((h) => (
                         <th key={h} className="si-preview-th">{h}</th>
                       ))}
                     </tr>
@@ -631,6 +707,11 @@ export default function StockInsertion() {
                         <td className="si-preview-td si-preview-lot">{row.lotNo}</td>
                         <td className="si-preview-td">{row.quantity}</td>
                         <td className="si-preview-td">{row.expiryDate || "—"}</td>
+                        <td className="si-preview-td">{row.unitPrice ?? 0}</td>
+                        <td className="si-preview-td">{row.gstPercent ?? 5}%</td>
+                        <td className="si-preview-td">
+                          {row.discountAmount || 0}{row.discountType === "percent" ? "%" : " ₹"}
+                        </td>
                         <td className="si-preview-td">{row.freshLocation || "—"}</td>
                         <td className="si-preview-td">{row.returnedLocation || "—"}</td>
                       </tr>

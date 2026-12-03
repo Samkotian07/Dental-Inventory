@@ -2,6 +2,8 @@ import { useState } from "react";
 import Modal from "../common/Modal";
 import Input from "../common/Input";
 import Button from "../common/Button";
+import FinancialInputs from "../FinancialInputs";
+import { calculateTotals } from "../../utils/calculateTotals";
 import { toast } from "sonner";
 import { useInventory } from "../../context/InventoryContext.jsx";
 import "./AddProductModal.css";
@@ -9,7 +11,7 @@ import { CATEGORIES as RAW_CATEGORIES } from "../utils/constants.js";
 
 
 export default function AddProductModal({ onClose, onSaved }) {
-  const { createProduct, receiveStock } = useInventory();
+  const { createProduct } = useInventory();
   const [submitting, setSubmitting] = useState(false);
 
   const [form, setForm] = useState({
@@ -28,6 +30,10 @@ export default function AddProductModal({ onClose, onSaved }) {
     invoiceNo: "",
     creditNoteNo: "",
     expiryDate: "",
+    unitPrice: 0,
+    gstPercent: 5,
+    discountValue: 0,
+    discountType: "flat",
     isActive: true,
   });
 
@@ -56,7 +62,14 @@ export default function AddProductModal({ onClose, onSaved }) {
       return;
     }
     setSubmitting(true);
-    const result = await createProduct({
+    const totals = calculateTotals(
+      form.quantity,
+      form.unitPrice,
+      form.gstPercent,
+      form.discountValue,
+      form.discountType
+    );
+    const payload = {
       ref_no: form.refNo.trim(),
       group_code: form.groupCode.trim() || undefined,
       product_name: form.productName.trim(),
@@ -68,26 +81,19 @@ export default function AddProductModal({ onClose, onSaved }) {
       returned_location: form.returnedLocation.trim(),
       low_stock_threshold: Number(form.lowStockThreshold) || 10,
       is_active: form.isActive,
-    });
-    if (result.success && hasAnyLotValue) {
-      const stockResult = await receiveStock({
-        ref_no: form.refNo.trim(),
-        lot_no: form.lotNo.trim(),
-        quantity: Number(form.quantity),
-        invoice_no: form.invoiceNo.trim() || null,
-        credit_note_no: form.creditNoteNo.trim() || null,
-        expiry_date: form.expiryDate || null,
-        product_name: form.productName.trim(),
-        category: form.category,
-        size: form.size.trim(),
-        company_name: form.companyName.trim(),
-      });
-      if (!stockResult.success) {
-        setSubmitting(false);
-        toast.error(stockResult.message || "Product was created, but the opening stock could not be added");
-        return;
-      }
+    };
+    if (hasAnyLotValue) {
+      payload.lot_no = form.lotNo.trim();
+      payload.quantity = Number(form.quantity);
+      payload.invoice_no = form.invoiceNo.trim() || null;
+      payload.credit_note_no = form.creditNoteNo.trim() || null;
+      payload.expiry_date = form.expiryDate || null;
+      payload.unit_price = Number(form.unitPrice) || 0;
+      payload.gst_percent = form.gstPercent === "" || form.gstPercent === undefined ? 5 : Number(form.gstPercent);
+      payload.discount_amount = Number(totals.discountAmount) || 0;
+      payload.total_value = Number(totals.totalValue) || 0;
     }
+    const result = await createProduct(payload);
     setSubmitting(false);
 
     if (result.success) {
@@ -233,6 +239,13 @@ export default function AddProductModal({ onClose, onSaved }) {
             value={form.description}
             onChange={(e) => update("description", e.target.value)}
             placeholder="Optional product notes or description"
+          />
+        </div>
+
+        <div className="modal__field modal__field--wide">
+          <FinancialInputs
+            formData={form}
+            setFormData={setForm}
           />
         </div>
 

@@ -12,6 +12,12 @@ function formatDisplayDate(iso) {
   return d.toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" });
 }
 
+function formatCurrency(val) {
+  const num = Number(val);
+  if (!num) return "—";
+  return `₹${num.toFixed(2)}`;
+}
+
 function UnitHistoryPreview({ unitId }) {
   const { issuedItems } = useInventory();
   const [expanded, setExpanded] = useState(false);
@@ -150,8 +156,11 @@ export default function ItemDetailsModal({ item, onClose }) {
                 <thead>
                   <tr>
                     <th>Lot ID</th>
+                    <th>Invoice No</th>
                     <th>Status</th>
                     <th>Fresh / Returned</th>
+                    <th>Unit Price</th>
+                    <th>Total Value</th>
                     <th>History</th>
                     <th>Actions</th>
                   </tr>
@@ -160,6 +169,9 @@ export default function ItemDetailsModal({ item, onClose }) {
                   {productUnits.map((unit) => (
                     <tr key={unit.lotId || unit.id}>
                       <td className="unit-id">{unit.lotNo || unit.lotId || unit.id}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>
+                        {(unit.lastInvoiceNo || (unit.invoiceNo && unit.invoiceNo !== "-" ? unit.invoiceNo : "")) || "—"}
+                      </td>
                       <td>
                         {(() => {
                           const lotStatus = String(unit.lotStatus || unit.status || "open").toLowerCase();
@@ -174,6 +186,8 @@ export default function ItemDetailsModal({ item, onClose }) {
                         <span>{Number(unit.freshStock ?? Math.max(0, Number(unit.quantity ?? unit.qty ?? 0) - Number(unit.returnedStock ?? unit.qtyReturned ?? unit.returnedCount ?? (unit.isReturned ? (unit.quantity ?? unit.qty ?? 1) : 0))))} fresh</span>
                         <span> · {Number(unit.returnedStock ?? unit.qtyReturned ?? unit.returnedCount ?? (unit.isReturned ? (unit.quantity ?? unit.qty ?? 1) : 0))} returned</span>
                       </td>
+                      <td style={{ whiteSpace: "nowrap" }}>{formatCurrency(unit.lastUnitPrice)}</td>
+                      <td style={{ whiteSpace: "nowrap" }}>{formatCurrency(unit.lastTotalValue)}</td>
                       <td>
                         <UnitHistoryPreview unitId={unit.unitId || unit.id} />
                       </td>

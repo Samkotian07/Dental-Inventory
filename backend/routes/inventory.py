@@ -5,11 +5,13 @@ from models.issued_unit import IssuedUnit
 from models.issue import Issue
 from models.product import Product
 from datetime import datetime, date
+import logging
 from models.audit_log import AuditLog
 from middleware.auth import admin_required
 
 
 inventory_bp = Blueprint('inventory', __name__, url_prefix='/api/inventory')
+logger = logging.getLogger(__name__)
 
 
 def _status_label(raw_status):
@@ -271,18 +273,26 @@ def get_inventory():
     # Stock is displayed and adjusted at lot level.  The previous query read the
     # product summary view and then selected one arbitrary/latest lot number,
     # which made multiple lots of the same product appear as one shared count.
-    where_clause = "" if include_all else "WHERE sl.qty_available > 0"
+    where_clause = "WHERE p.is_active = 1" if include_all else "WHERE sl.qty_available > 0 AND p.is_active = 1"
     rows = db.execute_query(f"""
         SELECT sl.lot_id, sl.ref_no, sl.lot_no, sl.invoice_no, sl.expiry_date,
                sl.qty_available, sl.qty_fresh, sl.qty_returned, sl.status AS lot_status,
                sl.created_at AS lot_created_at,
                p.fresh_location, p.returned_location, p.low_stock_threshold, p.is_active,
                pg.group_code, pg.product_name, pg.category, pg.size, pg.is_returnable,
-               v.vendor_name AS company_name
+               v.vendor_name AS company_name,
+               sr.invoice_no AS last_invoice_no,
+               sr.unit_price AS last_unit_price,
+               sr.total_value AS last_total_value
         FROM stock_lots sl
         JOIN products p ON p.ref_no = sl.ref_no
         LEFT JOIN product_groups pg ON pg.group_id = p.group_id
         LEFT JOIN vendors v ON v.vendor_id = p.vendor_id
+        LEFT JOIN (
+            SELECT lot_id, invoice_no, unit_price, total_value
+            FROM stock_receipts
+            WHERE id IN (SELECT MAX(id) FROM stock_receipts GROUP BY lot_id)
+        ) sr ON sr.lot_id = sl.lot_id
         {where_clause}
         ORDER BY pg.product_name, sl.created_at DESC
     """)
@@ -299,7 +309,10 @@ def get_inventory():
             'company': r.get('company_name'),
             'companyName': r.get('company_name'),
             'lotNo': r.get('lot_no') or '',
-            'invoiceNo': r.get('invoice_no') or '',
+            'invoiceNo': r.get('invoice_no') or r.get('last_invoice_no') or '',
+            'lastInvoiceNo': r.get('last_invoice_no') or '',
+            'lastUnitPrice': float(r['last_unit_price']) if r.get('last_unit_price') is not None else 0.0,
+            'lastTotalValue': float(r['last_total_value']) if r.get('last_total_value') is not None else 0.0,
             'expiry': exp.isoformat() if hasattr(exp, 'isoformat') else (str(exp) if exp else ''),
             'isReturnable': bool(r.get('is_returnable')),
             'freshLocation': r.get('fresh_location'),
@@ -523,16 +536,91 @@ def update_stock_item(ref_no):
 
 # ---------- Receive single stock ----------
 
+def _parse_float(val, default):
+    if val is None or val == '':
+        return default
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _extract_receipt_fields(data):
+    unit_price = _parse_float(data.get('unit_price') if 'unit_price' in data else data.get('unitPrice'), 0.0)
+    gst_percent = _parse_float(data.get('gst_percent') if 'gst_percent' in data else data.get('gstPercent'), 5.0)
+    discount_amount = _parse_float(data.get('discount_amount') if 'discount_amount' in data else data.get('discountAmount'), 0.0)
+    total_value = _parse_float(data.get('total_value') if 'total_value' in data else data.get('totalValue'), 0.0)
+    return unit_price, gst_percent, discount_amount, total_value
+
+
+def _receive_stock_with_receipt(
+    ref_no, lot_no, qty, invoice_no, credit_note_no, expiry, user_name,
+    unit_price=0.0, gst_percent=5.0, discount_amount=0.0, total_value=0.0
+):
+    db = StockLot.get_db()
+    conn = db.get_connection()
+    cursor = conn.cursor()
+    try:
+        # 1. Call the existing procedure to update physical stock
+        cursor.callproc('sp_receive_stock', (
+            ref_no, lot_no, int(qty),
+            invoice_no or None, credit_note_no or None,
+            expiry, user_name
+        ))
+        for _ in cursor.stored_results():
+            pass
+
+        # 2. Get the lot_id created/updated by the procedure
+        cursor.execute("""
+            SELECT lot_id FROM stock_lots
+            WHERE ref_no = %s AND lot_no = %s
+            ORDER BY created_at DESC LIMIT 1
+        """, (ref_no, lot_no))
+        lot_result = cursor.fetchone()
+        if not lot_result:
+            raise ValueError(f'Stock lot not found after receiving {ref_no} / {lot_no}')
+        lot_id = lot_result[0]
+
+        # 3. Insert financial details into stock_receipts
+        try:
+            cursor.execute("""
+                INSERT INTO stock_receipts
+                (lot_id, invoice_no, qty_received, unit_price, gst_percent, discount_amount, total_value)
+                VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """, (lot_id, invoice_no or None, int(qty), unit_price, gst_percent, discount_amount, total_value))
+        except Exception as receipt_err:
+            raise RuntimeError(f'Stock updated, but failed to save financial receipt: {receipt_err}') from receipt_err
+
+        conn.commit()
+        return lot_id
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 @inventory_bp.route('/receive', methods=['POST'])
 @token_required
 def receive_stock():
     data = request.get_json() or {}
-    ref_no = data.get('ref_no')
-    lot_no = data.get('lot_no')
-    qty = data.get('quantity')
-    invoice_no = data.get('invoice_no')
-    credit_note_no = data.get('credit_note_no')
-    expiry = data.get('expiry_date') or None
+    ref_no = data.get('ref_no') or data.get('refNo')
+    lot_no = data.get('lot_no') or data.get('lotNo')
+    qty = data.get('quantity') if data.get('quantity') is not None else data.get('qty')
+    invoice_no = data.get('invoice_no') or data.get('invoiceNo')
+    credit_note_no = data.get('credit_note_no') or data.get('creditNoteNo')
+    expiry = data.get('expiry_date') or data.get('expiry') or None
+    unit_price, gst_percent, discount_amount, total_value = _extract_receipt_fields(data)
     user = getattr(request, 'current_user', None)
     user_name = user.name if user else 'Admin'
 
@@ -546,27 +634,14 @@ def receive_stock():
         if not created:
             return jsonify({'success': False, 'message': f'Product {ref_no} not found and could not be created'}), 400
 
-    db = StockLot.get_db()
-    conn = db.get_connection()
-    cursor = conn.cursor()
     try:
-        cursor.callproc('sp_receive_stock', (
+        _receive_stock_with_receipt(
             ref_no, lot_no, int(qty),
-            invoice_no or None, credit_note_no or None,
-            expiry, user_name
-        ))
-        conn.commit()
+            invoice_no, credit_note_no, expiry, user_name,
+            unit_price, gst_percent, discount_amount, total_value
+        )
     except Exception as e:
         return jsonify({'success': False, 'message': str(e)}), 400
-    finally:
-        try:
-            cursor.close()
-        except:
-            pass
-        try:
-            conn.close()
-        except:
-            pass
 
     return jsonify({'success': True, 'message': f'Received {qty} of {ref_no}'}), 201
 
@@ -593,10 +668,26 @@ def bulk_receive_stock():
     for i, row in enumerate(rows):
         ref_no = row.get('ref_no') or row.get('refNo')
         lot_no = row.get('lot_no') or row.get('lotNo')
-        qty = row.get('quantity')
-        invoice_no = row.get('invoice_no') or row.get('invoiceNumber')
-        credit_note_no = row.get('credit_note_no') or row.get('creditNoteNumber')
-        expiry = row.get('expiry_date') or row.get('expiryDate') or None
+        qty = row.get('quantity') if row.get('quantity') is not None else row.get('qty')
+        invoice_no = row.get('invoice_no') or row.get('invoiceNumber') or row.get('invoiceNo')
+        credit_note_no = row.get('credit_note_no') or row.get('creditNoteNumber') or row.get('creditNoteNo')
+        expiry = row.get('expiry_date') or row.get('expiryDate') or row.get('expiry') or None
+
+        unit_price = abs(_parse_float(
+            row.get('unitPrice') if 'unitPrice' in row else row.get('unit_price'), 0.0
+        ))
+        gst_percent = abs(_parse_float(
+            row.get('gstPercent') if 'gstPercent' in row else row.get('gst_percent'), 5.0
+        ))
+        raw_discount = abs(_parse_float(
+            row.get('discountAmount') if 'discountAmount' in row else (
+                row.get('discount_amount') if 'discount_amount' in row else (
+                    row.get('discountValue') if 'discountValue' in row else row.get('discount_value')
+                )
+            ),
+            0.0
+        ))
+        discount_type = str(row.get('discountType') or row.get('discount_type') or 'flat').strip().lower()
 
         if not ref_no or not lot_no or not qty:
             errors.append({'row': i + 1, 'error': 'Missing ref_no / lot_no / quantity'})
@@ -617,13 +708,45 @@ def bulk_receive_stock():
                 continue
 
         try:
+            qty_int = int(qty)
+            subtotal = qty_int * unit_price
+            gst_amount = subtotal * (gst_percent / 100.0)
+            discount_amount = subtotal * (raw_discount / 100.0) if discount_type in ('percent', '%') else raw_discount
+            total_value = max(0.0, (subtotal + gst_amount) - discount_amount)
+
             cursor.callproc('sp_receive_stock', (
-                ref_no, lot_no, int(qty),
+                ref_no, lot_no, qty_int,
                 invoice_no or None, credit_note_no or None,
                 expiry, user_name
             ))
+            for _ in cursor.stored_results():
+                pass
             conn.commit()
             imported += 1
+
+            try:
+                cursor.execute("""
+                    SELECT lot_id FROM stock_lots
+                    WHERE ref_no = %s AND lot_no = %s
+                    ORDER BY created_at DESC LIMIT 1
+                """, (ref_no, lot_no))
+                lot_result = cursor.fetchone()
+                if not lot_result:
+                    raise ValueError(f'Stock lot not found after receiving {ref_no} / {lot_no}')
+                lot_id = lot_result[0]
+
+                cursor.execute("""
+                    INSERT INTO stock_receipts
+                    (lot_id, invoice_no, qty_received, unit_price, gst_percent, discount_amount, total_value)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                """, (
+                    lot_id, invoice_no or None, qty_int,
+                    round(unit_price, 2), round(gst_percent, 2),
+                    round(discount_amount, 2), round(total_value, 2)
+                ))
+                conn.commit()
+            except Exception as receipt_err:
+                logger.error(f"Bulk receive receipt insert failed (row {i + 1}, {ref_no}/{lot_no}): {receipt_err}")
         except Exception as e:
             errors.append({'row': i + 1, 'error': str(e)})
 
@@ -905,15 +1028,22 @@ def update_stock_quantity(ref_no):
 @token_required
 def create_product():
     data = request.get_json() or {}
-    ref_no = data.get('ref_no')
-    product_name = data.get('product_name')
+    ref_no = data.get('ref_no') or data.get('refNo')
+    product_name = data.get('product_name') or data.get('productName')
     if not ref_no or not product_name:
         return jsonify({'success': False, 'message': 'ref_no and product_name are required'}), 400
 
-    if Product.find_by_ref_no(ref_no):
-        return jsonify({'success': False, 'message': f'Product {ref_no} already exists'}), 409
+    lot_no = data.get('lot_no') or data.get('lotNo')
+    qty = data.get('quantity') if data.get('quantity') is not None else data.get('qty')
 
-    threshold = data.get('low_stock_threshold')
+    existing_product = Product.find_by_ref_no(ref_no)
+    if existing_product:
+        return jsonify({
+            'success': False,
+            'message': 'Product with this Ref No already exists. Please use Add Stock instead.'
+        }), 409
+
+    threshold = data.get('low_stock_threshold') if 'low_stock_threshold' in data else data.get('lowStockThreshold')
     if threshold is not None:
         try:
             threshold = int(threshold)
@@ -941,6 +1071,28 @@ def create_product():
             f"UPDATE products SET {set_clause}, updated_at = NOW() WHERE ref_no = %s",
             (*updates.values(), ref_no)
         )
+
+    if lot_no and qty:
+        try:
+            qty_int = int(qty)
+        except (TypeError, ValueError):
+            return jsonify({'success': False, 'message': 'Quantity must be a valid number'}), 400
+
+        invoice_no = data.get('invoice_no') or data.get('invoiceNo')
+        credit_note_no = data.get('credit_note_no') or data.get('creditNoteNo')
+        expiry = data.get('expiry_date') or data.get('expiry') or None
+        unit_price, gst_percent, discount_amount, total_value = _extract_receipt_fields(data)
+        user = getattr(request, 'current_user', None)
+        user_name = user.name if user else 'Admin'
+
+        try:
+            _receive_stock_with_receipt(
+                ref_no, lot_no, qty_int,
+                invoice_no, credit_note_no, expiry, user_name,
+                unit_price, gst_percent, discount_amount, total_value
+            )
+        except Exception as e:
+            return jsonify({'success': False, 'message': str(e)}), 400
 
     product = Product.find_by_ref_no(ref_no)
     return jsonify({
