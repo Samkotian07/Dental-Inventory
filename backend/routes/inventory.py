@@ -358,6 +358,134 @@ def get_lot(lot_id):
     return jsonify({'success': True, 'data': lot.to_dict()}), 200
 
 
+@inventory_bp.route('/lot/<path:lot_id>/receipts', methods=['GET'])
+@token_required
+def get_lot_receipts(lot_id):
+    """Return full purchase receipt / billing history for a specific lot."""
+    db = StockLot.get_db()
+    try:
+        rows = db.execute_query("""
+            SELECT sr.id, sr.lot_id, sl.lot_no, sl.ref_no, sr.invoice_no,
+                   sr.qty_received, sr.unit_price, sr.gst_percent,
+                   sr.discount_amount, sr.total_value, sr.created_at
+            FROM stock_receipts sr
+            LEFT JOIN stock_lots sl ON sl.lot_id = sr.lot_id
+            WHERE sr.lot_id = %s
+            ORDER BY sr.created_at DESC, sr.id DESC
+        """, (lot_id,))
+    except Exception as e:
+        return jsonify({'success': False, 'message': f'Failed to fetch receipts: {e}'}), 500
+    data = []
+    for r in rows:
+        created = r.get('created_at')
+        data.append({
+            'id': r.get('id'),
+            'lotId': r.get('lot_id'),
+            'lotNo': r.get('lot_no') or '',
+            'refNo': r.get('ref_no') or '',
+            'invoiceNo': r.get('invoice_no') or '',
+            'qtyReceived': int(r.get('qty_received') or 0),
+            'unitPrice': float(r['unit_price']) if r.get('unit_price') is not None else 0.0,
+            'gstPercent': float(r['gst_percent']) if r.get('gst_percent') is not None else 0.0,
+            'discountAmount': float(r['discount_amount']) if r.get('discount_amount') is not None else 0.0,
+            'totalValue': float(r['total_value']) if r.get('total_value') is not None else 0.0,
+            'createdAt': created.isoformat() if hasattr(created, 'isoformat') else (str(created) if created else ''),
+        })
+    return jsonify({'success': True, 'data': data}), 200
+
+
+@inventory_bp.route('/lot/<path:lot_id>/receipts', methods=['POST'])
+@token_required
+def add_lot_receipt(lot_id):
+    """Add billing/receipt details for an existing lot without changing physical stock."""
+    user = getattr(request, 'current_user', None)
+    if user and getattr(user, 'role', None) == 'readonly':
+        return jsonify({'success': False, 'message': 'Read-only users cannot add receipt details'}), 403
+
+    data = request.get_json() or {}
+    db = StockLot.get_db()
+    lot_rows = db.execute_query(
+        "SELECT lot_id, invoice_no, qty_received, qty_available FROM stock_lots WHERE lot_id = %s",
+        (lot_id,)
+    )
+    if not lot_rows:
+        return jsonify({'success': False, 'message': 'Lot not found'}), 404
+    lot = lot_rows[0]
+
+    raw_qty = data.get('qty_received') if data.get('qty_received') is not None else (
+        data.get('quantity') if data.get('quantity') is not None else (
+            lot.get('qty_received') or lot.get('qty_available') or 0
+        )
+    )
+    try:
+        qty_received = int(raw_qty)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Quantity must be a valid number'}), 400
+    if qty_received < 1:
+        return jsonify({'success': False, 'message': 'Quantity must be at least 1'}), 400
+
+    invoice_no = data.get('invoice_no') if 'invoice_no' in data else data.get('invoiceNo')
+    if invoice_no is None:
+        invoice_no = lot.get('invoice_no')
+    invoice_no = str(invoice_no).strip() if invoice_no else None
+
+    unit_price, gst_percent, discount_amount, total_value = _extract_receipt_fields(data)
+
+    conn = db.get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            INSERT INTO stock_receipts
+            (lot_id, invoice_no, qty_received, unit_price, gst_percent, discount_amount, total_value)
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+        """, (
+            lot_id,
+            invoice_no,
+            qty_received,
+            round(abs(unit_price), 2),
+            round(abs(gst_percent), 2),
+            round(abs(discount_amount), 2),
+            round(max(0.0, total_value), 2),
+        ))
+        receipt_id = cursor.lastrowid
+        if invoice_no and not lot.get('invoice_no'):
+            cursor.execute(
+                "UPDATE stock_lots SET invoice_no = %s WHERE lot_id = %s",
+                (invoice_no, lot_id)
+            )
+        conn.commit()
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return jsonify({'success': False, 'message': f'Failed to save receipt details: {e}'}), 400
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+    return jsonify({
+        'success': True,
+        'message': 'Receipt details saved',
+        'data': {
+            'id': receipt_id,
+            'lotId': lot_id,
+            'invoiceNo': invoice_no or '',
+            'qtyReceived': qty_received,
+            'unitPrice': round(abs(unit_price), 2),
+            'gstPercent': round(abs(gst_percent), 2),
+            'discountAmount': round(abs(discount_amount), 2),
+            'totalValue': round(max(0.0, total_value), 2),
+        }
+    }), 201
+
+
 @inventory_bp.route('/lot/<lot_id>/quantity', methods=['PUT'])
 @token_required
 @admin_required
@@ -710,10 +838,10 @@ def bulk_receive_stock():
         try:
             qty_int = int(qty)
             subtotal = qty_int * unit_price
-            discount_amount = subtotal * (raw_discount / 100.0) if discount_type in ('percent', '%') else raw_discount
-            taxable_amount = max(0.0, subtotal - discount_amount)
-            gst_amount = taxable_amount * (gst_percent / 100.0)
-            total_value = taxable_amount + gst_amount
+            gst_amount = subtotal * (gst_percent / 100.0)
+            amount_with_gst = subtotal + gst_amount
+            discount_amount = amount_with_gst * (raw_discount / 100.0) if discount_type in ('percent', '%') else raw_discount
+            total_value = max(0.0, amount_with_gst - discount_amount)
 
             cursor.callproc('sp_receive_stock', (
                 ref_no, lot_no, qty_int,

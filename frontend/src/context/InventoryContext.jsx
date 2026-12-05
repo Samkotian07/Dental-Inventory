@@ -331,6 +331,50 @@ export function InventoryProvider({ children }) {
     }
   }, []);
 
+  const getLotReceipts = useCallback(async (lotId) => {
+    try {
+      const res = await fetch(`${API_URL}/inventory/lot/${encodeURIComponent(lotId)}/receipts`, {
+        headers: getAuthHeaders(),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) {
+        return {
+          success: false,
+          data: [],
+          message: json?.message || json?.error?.message || `HTTP ${res.status} (${res.statusText || "Request failed"})`,
+        };
+      }
+      return {
+        success: Boolean(json?.success),
+        data: json?.data || [],
+        message: json?.message,
+      };
+    } catch (err) {
+      return { success: false, data: [], message: err?.message || "Network error" };
+    }
+  }, []);
+
+  const addLotReceipt = useCallback(async (lotId, payload) => {
+    try {
+      const res = await fetch(`${API_URL}/inventory/lot/${encodeURIComponent(lotId)}/receipts`, {
+        method: "POST",
+        headers: getAuthHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json().catch(() => null);
+      if (res.ok && json?.success) {
+        await fetchStock();
+        return { success: true, data: json.data, message: json.message };
+      }
+      return {
+        success: false,
+        message: json?.message || json?.error?.message || `Failed to save receipt details (HTTP ${res.status})`,
+      };
+    } catch (err) {
+      return { success: false, message: err?.message || "Network error" };
+    }
+  }, [fetchStock]);
+
   const getReturnedUnitsForRef = useCallback(async (refNo) => {
     try {
       const res = await fetch(`${API_URL}/inventory/returned-units/${encodeURIComponent(refNo)}`, {
@@ -929,6 +973,8 @@ export function InventoryProvider({ children }) {
     fetchReturns,
     loadAllData,
     getLotsForRef,
+    getLotReceipts,
+    addLotReceipt,
     getReturnedUnitsForRef,
     getUnitHistory,
     issueFreshUnit,

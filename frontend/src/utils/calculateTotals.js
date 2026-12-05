@@ -5,15 +5,15 @@ export const calculateTotals = (qty, unitPrice, gstPercent, discountValue, disco
   const discVal = Math.abs(Number(discountValue)) || 0;
 
   const subtotal = q * price;
+  const gstAmount = subtotal * (gst / 100);
+  const amountWithGst = subtotal + gstAmount;
 
-  // If discountType is 'percent', calculate the flat amount. Otherwise, use the flat input.
+  // Apply discount after adding GST (amount + gst, then discount)
   const discountAmount = discountType === 'percent'
-    ? subtotal * (discVal / 100)
+    ? amountWithGst * (discVal / 100)
     : discVal;
 
-  const taxableAmount = Math.max(0, subtotal - discountAmount);
-  const gstAmount = taxableAmount * (gst / 100);
-  const totalValue = taxableAmount + gstAmount;
+  const totalValue = Math.max(0, amountWithGst - discountAmount);
 
   return {
     subtotal: subtotal.toFixed(2),
