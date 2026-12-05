@@ -58,7 +58,8 @@
 
 .edit-stock__new-lots-header { display: flex; justify-content: space-between; margin-bottom: 10px; }
 .edit-stock__new-lots-header span { color: var(--ink-soft); font-size: 12px; }
-.edit-stock__new-lots-scroll { max-height: 176px; overflow-y: auto; display: grid; gap: 8px; padding-right: 3px; }
+.edit-stock__new-lots-scroll { max-height: 300px; overflow-y: auto; display: grid; gap: 12px; padding-right: 3px; }
+.edit-stock__lot-card { padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .edit-stock__lot-fields { display: grid; grid-template-columns: 1.1fr 1.2fr .8fr 1fr 1fr 1.1fr auto; gap: 8px; }
 .edit-stock__lot-fields input,
 .edit-stock__lot-fields select { min-width: 0; height: 36px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); }

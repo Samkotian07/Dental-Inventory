@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Plus, Minus, ArrowUpRight, ArrowDownRight, Trash2 } from "lucide-react";
 import Modal from "./Modal.jsx";
+import FinancialInputs from "../FinancialInputs";
 import "./EditItemModal.css";
 
 const PRESET_REASONS = [
@@ -46,7 +47,16 @@ export default function EditItemModal({ item, onClose, onSave, onDelete, onAddLo
 
   const addLotRow = () => {
     setNewLots((lots) => [...lots, {
-      lotNo: "", quantity: "", invoiceNo: "", creditNoteNo: "", expiryDate: "", stockType: "fresh",
+      lotNo: "",
+      quantity: "",
+      invoiceNo: "",
+      creditNoteNo: "",
+      expiryDate: "",
+      stockType: "fresh",
+      unitPrice: 0,
+      gstPercent: 5,
+      discountValue: 0,
+      discountType: "flat",
     }]);
   };
 
@@ -194,25 +204,35 @@ export default function EditItemModal({ item, onClose, onSave, onDelete, onAddLo
             </div>
             <div className="edit-stock__new-lots-scroll">
               {newLots.map((lot, index) => (
-                <div className="edit-stock__lot-fields" key={index}>
-                  <select
-                    value={lot.stockType || "fresh"}
-                    onChange={(e) => updateLot(index, "stockType", e.target.value)}
-                    style={{
-                      border: (lot.stockType || "fresh") === "returned" ? "1.5px solid #D97706" : "1.5px solid #2563EB",
-                      background: (lot.stockType || "fresh") === "returned" ? "#FEF3C7" : "#EFF6FF",
-                      color: (lot.stockType || "fresh") === "returned" ? "#92400E" : "#1E40AF",
-                    }}
-                  >
-                    <option value="fresh">📦 Fresh</option>
-                    <option value="returned">🔄 In Use</option>
-                  </select>
-                  <input value={lot.lotNo} onChange={(e) => updateLot(index, "lotNo", e.target.value)} placeholder="Lot no *" />
-                  <input type="text" min="1" value={lot.quantity} onChange={(e) => updateLot(index, "quantity", e.target.value)} placeholder="Quantity *" />
-                  <input value={lot.invoiceNo} onChange={(e) => updateLot(index, "invoiceNo", e.target.value)} placeholder="Invoice no" />
-                  <input value={lot.creditNoteNo} onChange={(e) => updateLot(index, "creditNoteNo", e.target.value)} placeholder="Credit no" />
-                  <input type="date" value={lot.expiryDate} onChange={(e) => updateLot(index, "expiryDate", e.target.value)} />
-                  <button type="button" onClick={() => setNewLots((lots) => lots.filter((_, i) => i !== index))} aria-label="Remove item">×</button>
+                <div className="edit-stock__lot-card" key={index}>
+                  <div className="edit-stock__lot-fields">
+                    <select
+                      value={lot.stockType || "fresh"}
+                      onChange={(e) => updateLot(index, "stockType", e.target.value)}
+                      style={{
+                        border: (lot.stockType || "fresh") === "returned" ? "1.5px solid #D97706" : "1.5px solid #2563EB",
+                        background: (lot.stockType || "fresh") === "returned" ? "#FEF3C7" : "#EFF6FF",
+                        color: (lot.stockType || "fresh") === "returned" ? "#92400E" : "#1E40AF",
+                      }}
+                    >
+                      <option value="fresh">📦 Fresh</option>
+                      <option value="returned">🔄 In Use</option>
+                    </select>
+                    <input value={lot.lotNo} onChange={(e) => updateLot(index, "lotNo", e.target.value)} placeholder="Lot no *" />
+                    <input type="text" min="1" value={lot.quantity} onChange={(e) => updateLot(index, "quantity", e.target.value)} placeholder="Quantity *" />
+                    <input value={lot.invoiceNo} onChange={(e) => updateLot(index, "invoiceNo", e.target.value)} placeholder="Invoice no" />
+                    <input value={lot.creditNoteNo} onChange={(e) => updateLot(index, "creditNoteNo", e.target.value)} placeholder="Credit no" />
+                    <input type="date" value={lot.expiryDate} onChange={(e) => updateLot(index, "expiryDate", e.target.value)} />
+                    <button type="button" onClick={() => setNewLots((lots) => lots.filter((_, i) => i !== index))} aria-label="Remove item">×</button>
+                  </div>
+                  {(lot.stockType || "fresh") === "fresh" && (
+                    <FinancialInputs
+                      formData={lot}
+                      setFormData={(updatedLot) =>
+                        setNewLots((lots) => lots.map((l, i) => (i === index ? updatedLot : l)))
+                      }
+                    />
+                  )}
                 </div>
               ))}
             </div>

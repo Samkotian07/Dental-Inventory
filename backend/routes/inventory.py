@@ -710,9 +710,10 @@ def bulk_receive_stock():
         try:
             qty_int = int(qty)
             subtotal = qty_int * unit_price
-            gst_amount = subtotal * (gst_percent / 100.0)
             discount_amount = subtotal * (raw_discount / 100.0) if discount_type in ('percent', '%') else raw_discount
-            total_value = max(0.0, (subtotal + gst_amount) - discount_amount)
+            taxable_amount = max(0.0, subtotal - discount_amount)
+            gst_amount = taxable_amount * (gst_percent / 100.0)
+            total_value = taxable_amount + gst_amount
 
             cursor.callproc('sp_receive_stock', (
                 ref_no, lot_no, qty_int,

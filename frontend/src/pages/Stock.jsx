@@ -9,6 +9,7 @@ import DeleteItemModal from "../components/stock/DeleteItemModal.jsx";
 import ToggleSwitch from "../components/common/ToggleSwitch.jsx";
 import { CATEGORIES as categories, normalizeCategory, isCategoryMatch } from "../components/utils/constants.js";
 import { exportToCsv } from "../utils/csv.js";
+import { calculateTotals } from "../utils/calculateTotals.js";
 import { useMenuClick } from "../components/Layout.jsx";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useInventory } from "../context/InventoryContext.jsx";
@@ -204,7 +205,14 @@ export default function Stock() {
   const handleAddLots = async (product, lots) => {
     for (const lot of lots) {
       const fn = lot.stockType === "returned" ? receiveReturnedStock : receiveStock;
-      const result = await fn({
+      const totals = calculateTotals(
+        lot.quantity,
+        lot.unitPrice,
+        lot.gstPercent,
+        lot.discountValue,
+        lot.discountType
+      );
+      const payload = {
         ref_no: product.refNo,
         lot_no: lot.lotNo.trim(),
         quantity: Number(lot.quantity),
@@ -215,7 +223,14 @@ export default function Stock() {
         category: product.category,
         size: product.size,
         company_name: product.companyName || product.company,
-      });
+      };
+      if (lot.stockType !== "returned") {
+        payload.unit_price = Number(lot.unitPrice) || 0;
+        payload.gst_percent = lot.gstPercent === "" || lot.gstPercent === undefined ? 5 : Number(lot.gstPercent);
+        payload.discount_amount = Number(totals.discountAmount) || 0;
+        payload.total_value = Number(totals.totalValue) || 0;
+      }
+      const result = await fn(payload);
       if (!result.success) {
         toast.error(result.message || "Failed to add stock");
         return false;
