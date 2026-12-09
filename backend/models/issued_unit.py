@@ -78,6 +78,98 @@ class IssuedUnit:
         return [cls(r) for r in rows]
 
     @classmethod
+    def find_historical_by_issue_id(cls, issue_id):
+        """Reconstruct historical units for an issue whose units were detached by re-issue."""
+        if not issue_id:
+            return []
+        db = cls.get_db()
+        rows = db.execute_query(
+            """SELECT m.id AS movement_id,
+                      m.unit_serial,
+                      COALESCE(m.lot_id, u.lot_id) AS lot_id,
+                      m.reference_id AS issue_id,
+                      COALESCE(m.ref_no, u.ref_no) AS ref_no,
+                      COALESCE(sl.lot_no, u.lot_no) AS lot_no,
+                      COALESCE(pg.product_name, u.product_name) AS product_name,
+                      COALESCE(pg.category, u.category) AS category,
+                      pg.size AS size,
+                      COALESCE(u.is_implant_abutment, 0) AS is_implant_abutment,
+                      COALESCE(e.issue_date, m.moved_at) AS issued_date,
+                      e.student_id,
+                      e.student_name,
+                      u.qr_code,
+                      u.qr_generated_at,
+                      COALESCE(u.qr_print_count, 0) AS qr_print_count,
+                      u.issue_id AS current_unit_issue_id,
+                      u.status AS current_unit_status,
+                      u.returned_date AS current_unit_returned_date,
+                      u.return_condition AS current_unit_return_condition,
+                      u.returned_by AS current_unit_returned_by
+               FROM stock_movements m
+               LEFT JOIN issued_units u ON u.unit_serial = m.unit_serial
+               LEFT JOIN stock_lots sl ON sl.lot_id = COALESCE(m.lot_id, u.lot_id)
+               LEFT JOIN products p ON p.ref_no = COALESCE(m.ref_no, u.ref_no)
+               LEFT JOIN product_groups pg ON pg.group_id = p.group_id
+               LEFT JOIN issue_events e ON e.issue_id = m.reference_id
+               WHERE m.reference_id = %s
+                 AND m.movement_type = 'issue'
+               ORDER BY m.moved_at ASC, m.id ASC""",
+            (issue_id,)
+        )
+        if not rows:
+            return []
+
+        units = []
+        for r in rows:
+            unit_data = dict(r)
+            status = 'returned_good'
+            return_condition = 'Good'
+            returned_date = None
+            returned_by = None
+
+            if r.get('unit_serial'):
+                next_moves = db.execute_query(
+                    """SELECT movement_type, to_status, moved_at, moved_by
+                       FROM stock_movements
+                       WHERE unit_serial = %s
+                         AND id > %s
+                         AND movement_type IN ('return', 'condemn')
+                       ORDER BY id ASC
+                       LIMIT 1""",
+                    (r['unit_serial'], r['movement_id'])
+                )
+                if next_moves:
+                    nm = next_moves[0]
+                    m_type = (nm.get('movement_type') or '').lower()
+                    to_stat = (nm.get('to_status') or '').lower()
+                    returned_date = nm.get('moved_at')
+                    returned_by = nm.get('moved_by')
+                    if m_type == 'condemn' or 'condemn' in to_stat:
+                        status = 'condemned'
+                        return_condition = 'Damaged'
+                    elif 'damage' in to_stat:
+                        status = 'returned_damaged'
+                        return_condition = 'Damaged'
+                    else:
+                        status = 'returned_good'
+                        return_condition = 'Good'
+                elif not r.get('current_unit_issue_id') or r.get('current_unit_issue_id') == issue_id:
+                    status = r.get('current_unit_status') or 'returned_good'
+                    return_condition = r.get('current_unit_return_condition') or (
+                        'Damaged' if 'damage' in str(status).lower() or status == 'condemned' else 'Good'
+                    )
+                    returned_date = r.get('current_unit_returned_date')
+                    returned_by = r.get('current_unit_returned_by')
+
+            unit_data['status'] = status
+            unit_data['return_condition'] = return_condition
+            unit_data['returned_date'] = returned_date
+            unit_data['returned_by'] = returned_by
+            units.append(cls(unit_data))
+
+        return units
+
+    @classmethod
     def find_active_by_student(cls, student_id):
         if not student_id:
             return []

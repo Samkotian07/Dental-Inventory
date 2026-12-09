@@ -19,7 +19,10 @@ class Issue:
 
     @classmethod
     def _load_units(cls, issue_id):
-        return IssuedUnit.find_by_issue_id(issue_id)
+        units = IssuedUnit.find_by_issue_id(issue_id)
+        if not units:
+            units = IssuedUnit.find_historical_by_issue_id(issue_id)
+        return units
 
     @classmethod
     def _compute_overall_status(cls, units):

@@ -6,6 +6,7 @@ import { useData } from "../context/DataContext";  // ⭐ FIXED: Added import
 import { useInventory } from "../context/InventoryContext";
 import { useAuth } from "../context/AuthContext";
 import Button from "../components/common/Button"; 
+import Pagination from "./Pagination.jsx";
 import { toast } from "sonner";
 import "./LowStockSettings.css";
 
@@ -21,6 +22,8 @@ export default function LowStockSettings() {
   const [thresholdSearch, setThresholdSearch] = useState("");
   const [thresholdEdits, setThresholdEdits] = useState({});
   const [isSaving, setIsSaving] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   useEffect(() => {
     if (fetchStock) {
@@ -158,6 +161,10 @@ export default function LowStockSettings() {
     return qty <= threshold;
   }).length;
 
+  const totalPages = Math.max(1, Math.ceil(groupedInventory.length / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  const pageRows = groupedInventory.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+
   return (
     <>
       <DashboardHeader title="Stock Settings" onMenuClick={onMenuClick} />
@@ -284,7 +291,10 @@ export default function LowStockSettings() {
             <input
               type="text"
               value={thresholdSearch}
-              onChange={(e) => setThresholdSearch(e.target.value)}
+              onChange={(e) => {
+                setThresholdSearch(e.target.value);
+                setPage(1);
+              }}
               placeholder="Search by product, ref no, or category..."
               className="lss-search-input"
             />
@@ -307,7 +317,7 @@ export default function LowStockSettings() {
                     <td colSpan={5} className="lss-empty">No products found</td>
                   </tr>
                 ) : (
-                  groupedInventory.map((item) => {
+                  pageRows.map((item) => {
                     const itemId = item.refNo || item.id;
                     const itemQty = item.quantity ?? item.qty ?? 0;
                     const currentThreshold = item.lowStockThreshold ?? defaultThreshold;
@@ -349,6 +359,18 @@ export default function LowStockSettings() {
               </tbody>
             </table>
           </div>
+
+          <Pagination
+            page={currentPage}
+            totalPages={totalPages}
+            totalItems={groupedInventory.length}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={(newSize) => {
+              setPageSize(newSize);
+              setPage(1);
+            }}
+          />
 
           {unsavedCount > 0 && (
             <p className="lss-unsaved">{unsavedCount} unsaved change(s)</p>

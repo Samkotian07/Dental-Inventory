@@ -98,6 +98,7 @@ function mapIssueStatus(status) {
   if (s.includes("return")) return "Returned";
   if (s === "condemned") return "Condemned";
   if (s === "awaiting_vendor" || s === "exchanged" || s === "credited" || s.includes("vendor")) return "Vendor Exchange";
+  if (!s || s === "unknown") return "Unknown";
   return "Active";
 }
 

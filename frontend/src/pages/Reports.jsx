@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useRef } from "react";
 import { Download, Package, Users, ClipboardList, Boxes } from "lucide-react";
 import DashboardHeader from "../components/dashboard/DashboardHeader.jsx";
 import { useMenuClick } from "../components/Layout.jsx";
+import Pagination from "../components/Pagination.jsx";
 import { useInventory } from "../context/InventoryContext.jsx";
 import { useData } from "../context/DataContext.jsx";
 import { toast } from "sonner";
@@ -29,6 +30,8 @@ export default function Reports() {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
 
   // Set default date range
   useEffect(() => {
@@ -82,6 +85,12 @@ export default function Reports() {
     return Object.values(grouped);
   }, [filteredData]);
 
+  const stockTotalPages = Math.max(1, Math.ceil(stockSummary.length / pageSize));
+  const stockCurrentPage = Math.min(page, stockTotalPages);
+  const stockPageRows = isGenerating
+    ? stockSummary
+    : stockSummary.slice((stockCurrentPage - 1) * pageSize, stockCurrentPage * pageSize);
+
   // Issued items data
   const issuedData = useMemo(() => {
     let items = issuedItems.filter(i => i.status === "Active" || i.status === "active");
@@ -124,6 +133,9 @@ export default function Reports() {
   // Generate PDF using jsPDF + html2canvas with multi-page portrait slicing
   const generatePDF = async () => {
     setIsGenerating(true);
+    // Let React render all unpaginated rows and hide pagination controls before capturing the PDF
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+
     const element = reportRef.current;
     if (!element) {
       toast.error("Report content not found");
@@ -238,7 +250,7 @@ export default function Reports() {
               <tbody>
                 {stockSummary.length === 0 ? (
                   <tr><td colSpan={10} className="reports-empty">No stock records match this category.</td></tr>
-                ) : stockSummary.map((item) => (
+                ) : stockPageRows.map((item) => (
                   <tr key={item.refNo}>
                     <td data-label="Ref No">{item.refNo}</td>
                     <td data-label="Product">{item.productName}</td>
@@ -255,6 +267,19 @@ export default function Reports() {
               </tbody>
             </table>
             </div>
+            {!isGenerating && (
+              <Pagination
+                page={stockCurrentPage}
+                totalPages={stockTotalPages}
+                totalItems={stockSummary.length}
+                pageSize={pageSize}
+                onPageChange={setPage}
+                onPageSizeChange={(newSize) => {
+                  setPageSize(newSize);
+                  setPage(1);
+                }}
+              />
+            )}
           </>
         );
 
@@ -349,7 +374,10 @@ export default function Reports() {
               <label>Report Type</label>
               <select
                 value={reportType}
-                onChange={(e) => setReportType(e.target.value)}
+                onChange={(e) => {
+                  setReportType(e.target.value);
+                  setPage(1);
+                }}
               >
                 <option value="stock">📦 Stock Summary</option>
                 <option value="issued">📋 Issued Items</option>
@@ -361,7 +389,10 @@ export default function Reports() {
               <label>Category</label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => {
+                  setCategory(e.target.value);
+                  setPage(1);
+                }}
               >
                 {CATEGORIES.map(c => (
                   <option key={c} value={c}>{c}</option>
