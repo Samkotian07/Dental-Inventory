@@ -5,6 +5,14 @@ import { useInventory } from "../../context/InventoryContext.jsx";
 import { toast } from "sonner";
 import "./IssueItemModal.css";
 
+function getLocalTodayISO() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
 function formatDisplayDate(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -19,6 +27,7 @@ export default function IssueItemModal({ onClose, onConfirm }) {
   const [studentId, setStudentId] = useState("");
   const [itemId, setItemId] = useState("");
   const [qty, setQty] = useState(1);
+  const [issueDate, setIssueDate] = useState(getLocalTodayISO);
   // const [stockSource, setStockSource] = useState("all"); // Commented All items for time being
   const [stockSource, setStockSource] = useState("fresh");
   const [selectedUnitId, setSelectedUnitId] = useState(null);
@@ -147,7 +156,7 @@ export default function IssueItemModal({ onClose, onConfirm }) {
     ? (selectedUnitId ? 1 : returnedUnits.length)
     : (selectedLot ? Number(selectedLot.qtyFresh ?? selectedLot.qtyAvailable ?? 0) : (selectedItem?.freshStock ?? selectedItem?.totalQuantity ?? 0));
     
-  const canSubmit = studentId && itemId && Number(qty) > 0 && Number(qty) <= maxQty &&
+  const canSubmit = studentId && itemId && Boolean(issueDate) && Number(qty) > 0 && Number(qty) <= maxQty &&
     // For fresh/all stock, a lot must be selected
     (stockSource === "returned" || selectedLotId !== "");
 
@@ -181,6 +190,7 @@ export default function IssueItemModal({ onClose, onConfirm }) {
       unitIds: isReturned ? unitIds : [],
       lotNo: isReturned ? (returnedUnitObj?.lotNo || selectedItem.lotNo) : (selectedLot?.lotNo || selectedItem.lotNo),
       stockType: isReturned ? "returned" : "fresh",
+      issueDate: issueDate || getLocalTodayISO(),
       isNonReturnable: isNonReturnable,
       isImplantAbutment: isNonReturnable,
     });
@@ -417,36 +427,48 @@ export default function IssueItemModal({ onClose, onConfirm }) {
         </div>
       )}
 
-      {/* Quantity */}
-      <div className="modal__field">
-        <label htmlFor="issue-qty">Quantity</label>
-        <input
-          id="issue-qty"
-          type="number"
-          min="1"
-          max={maxQty || undefined}
-          value={qty}
-          onChange={(e) => {
-            const val = parseInt(e.target.value, 10);
-            if (Number.isNaN(val)) {
-              setQty('');
-            } else {
-              setQty(val);
-            }
-          }}
-          disabled={stockSource === "returned" && selectedUnitId !== null}
-        />
-        {itemId && maxQty > 0 && (
-          <small style={{ display: "block", marginTop: "4px" }}>
-            Available: <strong>{maxQty} units</strong>
-            {selectedLot && ` in Lot ${selectedLot.lotNo}`}
-          </small>
-        )}
-        {itemId && qty > maxQty && (
-          <small style={{ color: '#dc3545', display: "block", marginTop: "4px" }}>
-            Quantity exceeds available stock ({maxQty} units)
-          </small>
-        )}
+      {/* Quantity & Issue Date */}
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+        <div className="modal__field">
+          <label htmlFor="issue-qty">Quantity</label>
+          <input
+            id="issue-qty"
+            type="number"
+            min="1"
+            max={maxQty || undefined}
+            value={qty}
+            onChange={(e) => {
+              const val = parseInt(e.target.value, 10);
+              if (Number.isNaN(val)) {
+                setQty('');
+              } else {
+                setQty(val);
+              }
+            }}
+            disabled={stockSource === "returned" && selectedUnitId !== null}
+          />
+          {itemId && maxQty > 0 && (
+            <small style={{ display: "block", marginTop: "4px" }}>
+              Available: <strong>{maxQty} units</strong>
+              {selectedLot && ` in Lot ${selectedLot.lotNo}`}
+            </small>
+          )}
+          {itemId && qty > maxQty && (
+            <small style={{ color: '#dc3545', display: "block", marginTop: "4px" }}>
+              Quantity exceeds available stock ({maxQty} units)
+            </small>
+          )}
+        </div>
+
+        <div className="modal__field">
+          <label htmlFor="issue-date">Issue Date</label>
+          <input
+            id="issue-date"
+            type="date"
+            value={issueDate}
+            onChange={(e) => setIssueDate(e.target.value)}
+          />
+        </div>
       </div>
 
       <div className="modal__actions">

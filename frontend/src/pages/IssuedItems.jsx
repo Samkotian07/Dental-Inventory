@@ -224,7 +224,7 @@ export default function IssuedItems() {
     }
   };
 
-  const handleIssueNew = async ({ studentId, refNo, lotId, qty, quantity, unitIds, stockType }) => {
+  const handleIssueNew = async ({ studentId, refNo, lotId, qty, quantity, unitIds, stockType, issueDate }) => {
     const student = students.find((s) => s.id === studentId);
     if (!student) {
       toast.error("Student not found");
@@ -232,13 +232,14 @@ export default function IssuedItems() {
     }
 
     const issueQty = Math.max(1, parseInt(quantity ?? qty ?? 1, 10) || 1);
+    const effectiveIssueDate = issueDate || new Date().toLocaleDateString("en-CA");
 
     let result;
     if (stockType === "returned" || (!lotId && unitIds?.length > 0)) {
       result = await issueReturnedUnit({
         studentId,
         unitSerial: unitIds[0],
-        issueDate: new Date().toISOString().slice(0, 10),
+        issueDate: effectiveIssueDate,
       });
     } else {
       if (!lotId) {
@@ -251,7 +252,7 @@ export default function IssuedItems() {
           refNo,
           lotId,
           quantity: issueQty,
-          issueDate: new Date().toISOString().slice(0, 10),
+          issueDate: effectiveIssueDate,
         });
       } else {
         result = await issueFreshUnit({
@@ -259,7 +260,7 @@ export default function IssuedItems() {
           refNo,
           lotId,
           quantity: 1,
-          issueDate: new Date().toISOString().slice(0, 10),
+          issueDate: effectiveIssueDate,
         });
       }
     }

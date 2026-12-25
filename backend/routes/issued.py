@@ -7,12 +7,24 @@ from models.stock_lot import StockLot
 from models.product import Product
 from models.student import Student
 from models.audit_log import AuditLog
-from datetime import date
+from datetime import date, datetime
 
 issued_bp = Blueprint('issued', __name__, url_prefix='/api/issued')
 
 
 # ---------- Helpers ----------
+
+def _parse_issue_date(raw_date):
+    """Validate optional YYYY-MM-DD issue_date (past or future); returns (iso_str, error_msg)."""
+    if raw_date is None or str(raw_date).strip() == '':
+        return date.today().isoformat(), None
+    raw_str = str(raw_date).strip()
+    if 'T' in raw_str:
+        raw_str = raw_str.split('T', 1)[0]
+    try:
+        return datetime.strptime(raw_str, '%Y-%m-%d').date().isoformat(), None
+    except ValueError:
+        return None, 'Invalid issue_date format; expected YYYY-MM-DD'
 
 def _call_procedure(proc_name, in_params, out_param_count):
     """Call a stored procedure and return (result_sets, out_params)."""
@@ -272,7 +284,9 @@ def issue_unit():
 
     user = getattr(request, 'current_user', None)
     user_name = user.name if user else 'Admin'
-    issue_date = data.get('issue_date') or date.today().isoformat()
+    issue_date, date_err = _parse_issue_date(data.get('issue_date'))
+    if date_err:
+        return jsonify({'success': False, 'message': date_err}), 400
 
     result, err_msg, status_code = _issue_fresh_units_tx(
         ref_no=ref_no,
@@ -327,7 +341,9 @@ def issue_returned_unit():
 
     user = getattr(request, 'current_user', None)
     user_name = user.name if user else 'Admin'
-    issue_date = data.get('issue_date') or date.today().isoformat()
+    issue_date, date_err = _parse_issue_date(data.get('issue_date'))
+    if date_err:
+        return jsonify({'success': False, 'message': date_err}), 400
 
     try:
         _, outs = _call_procedure(
@@ -655,7 +671,9 @@ def issue_bulk():
         quantity = int(data.get('quantity') or 0)
     except (ValueError, TypeError):
         quantity = 0
-    issue_date = data.get('issue_date') or date.today().isoformat()
+    issue_date, date_err = _parse_issue_date(data.get('issue_date'))
+    if date_err:
+        return jsonify({'success': False, 'message': date_err}), 400
 
     if not student_id or not ref_no or not lot_id or quantity < 1:
         return jsonify({'success': False, 'message': 'student_id, ref_no, lot_id, quantity required'}), 400

@@ -74,12 +74,13 @@ def get_unit_history(identifier):
                 if m_type == 'issue':
                     if current_cycle:
                         cycles.append(current_cycle)
+                    issued_dt = m.get('issue_date') or m.get('moved_at')
                     current_cycle = {
                         'issueId': m['reference_id'] or '—',
                         'student': m['student_name'] or 'Student',
                         'studentId': m['student_id'] or '',
                         'issuedBy': m['issued_by'] or m['moved_by'] or '',
-                        'issued': m['moved_at'].isoformat() if hasattr(m['moved_at'], 'isoformat') else str(m['moved_at']),
+                        'issued': issued_dt.isoformat() if hasattr(issued_dt, 'isoformat') else (str(issued_dt) if issued_dt else ''),
                         'returned': None,
                         'returnedBy': None,
                         'returnCondition': None,
