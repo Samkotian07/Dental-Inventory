@@ -136,11 +136,16 @@ export default function IssueItemModal({ onClose, onConfirm }) {
     });
   }, [selectedItem, stockSource, apiReturnedUnits, issuedItems]);
 
-  const selectedLot = availableLots.find((l) => l.lotId === selectedLotId);
+  const freshLots = useMemo(
+    () => (availableLots || []).filter((l) => Number(l.qtyFresh ?? l.qtyAvailable ?? 0) > 0),
+    [availableLots]
+  );
+
+  const selectedLot = freshLots.find((l) => l.lotId === selectedLotId);
 
   const maxQty = stockSource === "returned" 
     ? (selectedUnitId ? 1 : returnedUnits.length)
-    : (selectedLot ? Number(selectedLot.qtyAvailable || 0) : (selectedItem?.totalQuantity || 0));
+    : (selectedLot ? Number(selectedLot.qtyFresh ?? selectedLot.qtyAvailable ?? 0) : (selectedItem?.freshStock ?? selectedItem?.totalQuantity ?? 0));
     
   const canSubmit = studentId && itemId && Number(qty) > 0 && Number(qty) <= maxQty &&
     // For fresh/all stock, a lot must be selected
@@ -256,9 +261,9 @@ export default function IssueItemModal({ onClose, onConfirm }) {
           <label htmlFor="issue-lot">Lot</label>
           {lotsLoading ? (
             <small style={{ color: "#6B7280" }}>Loading lots…</small>
-          ) : availableLots.length === 0 ? (
+          ) : freshLots.length === 0 ? (
             <small style={{ color: "#DC2626", display: "block", marginTop: "4px" }}>
-              ⚠️ No open lots available for this product. Receive stock first.
+              ⚠️ No open fresh lots available for this product. Receive stock first.
             </small>
           ) : (
             <select
@@ -267,12 +272,17 @@ export default function IssueItemModal({ onClose, onConfirm }) {
               onChange={(e) => setSelectedLotId(e.target.value)}
             >
               <option value="">-- Select Lot --</option>
-              {availableLots.map((lot) => (
-                <option key={lot.lotId} value={lot.lotId}>
-                  Lot {lot.lotNo} · Qty {lot.qtyAvailable} avail
-                  {lot.expiryDate ? ` · Exp ${lot.expiryDate}` : ""}
-                </option>
-              ))}
+              {freshLots.map((lot) => {
+                const freshQty = Number(lot.qtyFresh ?? lot.qtyAvailable ?? 0);
+                const recd = lot.createdAt ? ` · Recd ${formatDisplayDate(lot.createdAt)}` : "";
+                const inv = lot.invoiceNo ? ` · Inv ${lot.invoiceNo}` : "";
+                const exp = lot.expiryDate ? ` · Exp ${formatDisplayDate(lot.expiryDate)}` : "";
+                return (
+                  <option key={lot.lotId} value={lot.lotId}>
+                    Lot {lot.lotNo}{recd}{inv} · Qty {freshQty} avail{exp}
+                  </option>
+                );
+              })}
             </select>
           )}
         </div>

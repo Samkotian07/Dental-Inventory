@@ -86,6 +86,172 @@ def get_student_issues(student_id):
 
 # ---------- Issue fresh stock ----------
 
+def _issue_fresh_units_tx(ref_no, lot_id, student_id, quantity, user_name, issue_date, split_events=False):
+    """Atomically issue `quantity` fresh units from `lot_id` with (ref_no, lot_no)-scoped serials."""
+    db = Issue.get_db()
+    conn = db.get_connection()
+    cursor = conn.cursor(dictionary=True)
+    try:
+        cursor.execute("START TRANSACTION")
+
+        cursor.execute(
+            "SELECT lot_id, ref_no, lot_no FROM stock_lots WHERE lot_id = %s",
+            (lot_id,)
+        )
+        lot_meta = cursor.fetchone()
+        if not lot_meta:
+            conn.rollback()
+            return None, 'Lot not found', 404
+
+        lot_ref_no = lot_meta.get('ref_no') or ref_no
+        lot_no = lot_meta.get('lot_no')
+        if lot_ref_no != ref_no:
+            conn.rollback()
+            return None, 'Lot does not belong to selected product', 400
+        if lot_no is None or str(lot_no).strip() == '':
+            conn.rollback()
+            return None, 'Lot has no lot_no', 400
+
+        # Lock all lots sharing (ref_no, lot_no) in deterministic order so concurrent
+        # issues across split dated lots cannot generate duplicate unit_serials.
+        cursor.execute("""
+            SELECT lot_id, qty_available, qty_fresh, lot_no, status
+            FROM stock_lots
+            WHERE ref_no = %s AND lot_no = %s
+            ORDER BY lot_id ASC
+            FOR UPDATE
+        """, (lot_ref_no, lot_no))
+        locked_lots = cursor.fetchall() or []
+        lot = next((l for l in locked_lots if l['lot_id'] == lot_id), None)
+        if not lot:
+            conn.rollback()
+            return None, 'Lot not found', 404
+
+        if lot['status'] != 'open':
+            conn.rollback()
+            return None, 'Lot is not open for issuing', 400
+
+        qty_avail = int(lot.get('qty_available') or 0)
+        qty_fresh = int(lot.get('qty_fresh') or 0)
+        if qty_avail < quantity:
+            conn.rollback()
+            msg = 'Lot has no available quantity' if quantity == 1 and qty_avail <= 0 else (
+                f"Lot has only {qty_avail} available units (requested {quantity})"
+            )
+            return None, msg, 400
+        if qty_fresh < quantity:
+            conn.rollback()
+            msg = 'No fresh stock in this lot. Use returned-unit issue.' if qty_fresh <= 0 else (
+                f"Lot has only {qty_fresh} fresh units available (requested {quantity})"
+            )
+            return None, msg, 400
+
+        cursor.execute("""
+            SELECT pg.product_name, pg.category, pg.is_returnable
+            FROM products p
+            JOIN product_groups pg ON pg.group_id = p.group_id
+            WHERE p.ref_no = %s
+        """, (lot_ref_no,))
+        prod = cursor.fetchone() or {}
+        prod_name = prod.get('product_name') or lot_ref_no
+        cat = prod.get('category') or 'other'
+        is_implant = 1 if cat in ('implant', 'abutment') else 0
+
+        cursor.execute("SELECT status, name FROM students WHERE campus_id = %s", (student_id,))
+        st_row = cursor.fetchone()
+        if not st_row:
+            conn.rollback()
+            return None, 'Student not found', 404
+        if st_row['status'] != 'active':
+            conn.rollback()
+            return None, 'Student is not active', 400
+        student_name = st_row['name']
+
+        cursor.execute("""
+            SELECT COALESCE(MAX(CAST(SUBSTRING(issue_id, 5) AS UNSIGNED)), 0) AS max_num
+            FROM issue_events
+            WHERE issue_id REGEXP '^ISS-[0-9]+$'
+            FOR UPDATE
+        """)
+        next_issue_num = int((cursor.fetchone() or {}).get('max_num') or 0) + 1
+
+        serials = IssuedUnit.allocate_unit_serials(cursor, lot_ref_no, lot_no, quantity)
+        issued_records = []
+
+        if split_events:
+            for idx, unit_serial in enumerate(serials):
+                issue_id = f"ISS-{next_issue_num + idx:03d}"
+                cursor.execute("""
+                    INSERT INTO issue_events (issue_id, student_id, student_name, issue_date, issued_by)
+                    VALUES (%s, %s, %s, %s, %s)
+                """, (issue_id, student_id, student_name, issue_date, user_name))
+                cursor.execute("""
+                    INSERT INTO issued_units (
+                        unit_serial, lot_id, issue_id, ref_no, lot_no, product_name, category,
+                        is_implant_abutment, status, issued_date
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s)
+                """, (unit_serial, lot_id, issue_id, lot_ref_no, lot_no, prod_name, cat, is_implant, issue_date))
+                cursor.execute("""
+                    INSERT INTO stock_movements (
+                        unit_serial, lot_id, ref_no, movement_type, from_status, to_status,
+                        quantity_change, reference_id, moved_by
+                    ) VALUES (%s, %s, %s, 'issue', 'in_stock', 'issued', -1, %s, %s)
+                """, (unit_serial, lot_id, lot_ref_no, issue_id, user_name))
+                issued_records.append({'unitSerial': unit_serial, 'issueId': issue_id})
+        else:
+            issue_id = f"ISS-{next_issue_num:03d}"
+            cursor.execute("""
+                INSERT INTO issue_events (issue_id, student_id, student_name, issue_date, issued_by)
+                VALUES (%s, %s, %s, %s, %s)
+            """, (issue_id, student_id, student_name, issue_date, user_name))
+            for unit_serial in serials:
+                cursor.execute("""
+                    INSERT INTO issued_units (
+                        unit_serial, lot_id, issue_id, ref_no, lot_no, product_name, category,
+                        is_implant_abutment, status, issued_date
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s)
+                """, (unit_serial, lot_id, issue_id, lot_ref_no, lot_no, prod_name, cat, is_implant, issue_date))
+                cursor.execute("""
+                    INSERT INTO stock_movements (
+                        unit_serial, lot_id, ref_no, movement_type, from_status, to_status,
+                        quantity_change, reference_id, moved_by
+                    ) VALUES (%s, %s, %s, 'issue', 'in_stock', 'issued', -1, %s, %s)
+                """, (unit_serial, lot_id, lot_ref_no, issue_id, user_name))
+                issued_records.append({'unitSerial': unit_serial, 'issueId': issue_id})
+
+        cursor.execute("""
+            UPDATE stock_lots
+            SET qty_available    = qty_available - %s,
+                qty_fresh        = GREATEST(qty_fresh - %s, 0),
+                qty_issued_total = qty_issued_total + %s,
+                status           = IF(qty_available <= 0, 'depleted', status),
+                version          = version + 1
+            WHERE lot_id = %s
+        """, (quantity, quantity, quantity, lot_id))
+
+        conn.commit()
+        return {
+            'issue_id': issued_records[-1]['issueId'],
+            'units': issued_records,
+            'student_name': student_name,
+        }, None, 201
+    except Exception as e:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        return None, str(e), 400
+    finally:
+        try:
+            cursor.close()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 @issued_bp.route('/', methods=['POST'])
 @token_required
 def issue_unit():
@@ -104,139 +270,35 @@ def issue_unit():
     if quantity < 1:
         return jsonify({'success': False, 'message': 'Quantity must be at least 1'}), 400
 
-    student = Student.find_by_id(student_id)
-    if not student:
-        return jsonify({'success': False, 'message': 'Student not found'}), 404
-
     user = getattr(request, 'current_user', None)
     user_name = user.name if user else 'Admin'
     issue_date = data.get('issue_date') or date.today().isoformat()
 
-    if quantity == 1:
-        try:
-            _, outs = _call_procedure(
-                'sp_issue_unit',
-                (ref_no, lot_id, student_id, user_name, issue_date),
-                2
-            )
-            unit_serial, issue_id = outs[0], outs[1]
-        except Exception as e:
-            return jsonify({'success': False, 'message': str(e)}), 400
+    result, err_msg, status_code = _issue_fresh_units_tx(
+        ref_no=ref_no,
+        lot_id=lot_id,
+        student_id=student_id,
+        quantity=quantity,
+        user_name=user_name,
+        issue_date=issue_date,
+        split_events=False,
+    )
+    if err_msg:
+        return jsonify({'success': False, 'message': err_msg}), status_code
 
-        if not issue_id:
-            return jsonify({'success': False, 'message': 'Issue failed. Verify lot is open and has stock.'}), 400
-
-        AuditLog.create(
-            action='ISSUE',
-            entity_type='ISSUED',
-            entity_id=issue_id,
-            details=f'Issued {unit_serial} ({ref_no}) to {student.name}',
-            user_id=user.id if user else None,
-            user_name=user_name,
-        )
-
-        obj = Issue.find_by_id(issue_id)
-        return jsonify({'success': True, 'data': obj.to_dict()}), 201
-
-    # Multi-quantity issue transaction
-    db = Issue.get_db()
-    conn = db.get_connection()
-    cursor = conn.cursor(dictionary=True)
-    try:
-        cursor.execute("""
-            SELECT qty_available, qty_fresh, lot_no, status
-            FROM stock_lots
-            WHERE lot_id = %s
-            FOR UPDATE
-        """, (lot_id,))
-        lot = cursor.fetchone()
-        if not lot:
-            return jsonify({'success': False, 'message': 'Lot not found'}), 404
-        if lot['status'] != 'open':
-            return jsonify({'success': False, 'message': 'Lot is not open for issuing'}), 400
-        if (lot['qty_available'] or 0) < quantity:
-            return jsonify({'success': False, 'message': f"Lot has only {lot['qty_available']} available units (requested {quantity})"}), 400
-        if (lot['qty_fresh'] or 0) < quantity:
-            return jsonify({'success': False, 'message': f"Lot has only {lot['qty_fresh']} fresh units available (requested {quantity})"}), 400
-
-        cursor.execute("""
-            SELECT pg.product_name, pg.category, pg.is_returnable
-            FROM products p
-            JOIN product_groups pg ON pg.group_id = p.group_id
-            WHERE p.ref_no = %s
-        """, (ref_no,))
-        prod = cursor.fetchone() or {}
-        prod_name = prod.get('product_name') or ref_no
-        cat = prod.get('category') or 'other'
-        is_implant = 1 if cat in ('implant', 'abutment') else 0
-        lot_no = lot.get('lot_no') or ''
-
-        cursor.execute("SELECT status, name FROM students WHERE campus_id = %s", (student_id,))
-        st_row = cursor.fetchone()
-        if not st_row:
-            return jsonify({'success': False, 'message': 'Student not found'}), 404
-        if st_row['status'] != 'active':
-            return jsonify({'success': False, 'message': 'Student is not active'}), 400
-        student_name = st_row['name']
-
-        cursor.execute("SELECT COALESCE(MAX(CAST(SUBSTRING(issue_id, 5) AS UNSIGNED)), 0) + 1 AS next_id FROM issue_events")
-        next_issue_num = cursor.fetchone()['next_id']
-        issue_id = f"ISS-{next_issue_num:03d}"
-
-        cursor.execute("""
-            INSERT INTO issue_events (issue_id, student_id, student_name, issue_date, issued_by)
-            VALUES (%s, %s, %s, %s, %s)
-        """, (issue_id, student_id, student_name, issue_date, user_name))
-
-        cursor.execute("""
-            SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(unit_serial, '-', -1) AS UNSIGNED)), 0) AS max_serial
-            FROM issued_units
-            WHERE lot_id = %s
-        """, (lot_id,))
-        max_serial = cursor.fetchone()['max_serial']
-
-        for i in range(1, quantity + 1):
-            serial_num = max_serial + i
-            seq_str = f"{serial_num:02d}"
-            unit_serial = f"{ref_no}-L{lot_no}-{seq_str}"
-
-            cursor.execute("""
-                INSERT INTO issued_units (
-                    unit_serial, lot_id, issue_id, ref_no, lot_no, product_name, category,
-                    is_implant_abutment, status, issued_date
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'issued', %s)
-            """, (unit_serial, lot_id, issue_id, ref_no, lot_no, prod_name, cat, is_implant, issue_date))
-
-            cursor.execute("""
-                INSERT INTO stock_movements (
-                    unit_serial, lot_id, ref_no, movement_type, from_status, to_status,
-                    quantity_change, reference_id, moved_by
-                ) VALUES (%s, %s, %s, 'issue', 'in_stock', 'issued', -1, %s, %s)
-            """, (unit_serial, lot_id, ref_no, issue_id, user_name))
-
-        cursor.execute("""
-            UPDATE stock_lots
-            SET qty_available    = qty_available - %s,
-                qty_fresh        = GREATEST(qty_fresh - %s, 0),
-                qty_issued_total = qty_issued_total + %s,
-                status           = IF(qty_available <= 0, 'depleted', status),
-                version          = version + 1
-            WHERE lot_id = %s
-        """, (quantity, quantity, quantity, lot_id))
-
-        conn.commit()
-    except Exception as e:
-        conn.rollback()
-        return jsonify({'success': False, 'message': str(e)}), 400
-    finally:
-        cursor.close()
-        conn.close()
+    issue_id = result['issue_id']
+    student_name = result['student_name']
+    detail = (
+        f"Issued {result['units'][0]['unitSerial']} ({ref_no}) to {student_name}"
+        if quantity == 1
+        else f"Issued {quantity} units of {ref_no} to {student_name}"
+    )
 
     AuditLog.create(
         action='ISSUE',
         entity_type='ISSUED',
         entity_id=issue_id,
-        details=f'Issued {quantity} units of {ref_no} to {student.name}',
+        details=detail,
         user_id=user.id if user else None,
         user_name=user_name,
     )
@@ -589,40 +651,36 @@ def issue_bulk():
     student_id = data.get('student_id')
     ref_no = data.get('ref_no')
     lot_id = data.get('lot_id')
-    quantity = int(data.get('quantity') or 0)
+    try:
+        quantity = int(data.get('quantity') or 0)
+    except (ValueError, TypeError):
+        quantity = 0
     issue_date = data.get('issue_date') or date.today().isoformat()
 
     if not student_id or not ref_no or not lot_id or quantity < 1:
         return jsonify({'success': False, 'message': 'student_id, ref_no, lot_id, quantity required'}), 400
 
-    student = Student.find_by_id(student_id)
-    if not student:
-        return jsonify({'success': False, 'message': 'Student not found'}), 404
-
     user = getattr(request, 'current_user', None)
     user_name = user.name if user else 'Admin'
 
-    issued = []
-    for _ in range(quantity):
-        try:
-            _, outs = _call_procedure(
-                'sp_issue_unit',
-                (ref_no, lot_id, student_id, user_name, issue_date),
-                2
-            )
-            issued.append({'unitSerial': outs[0], 'issueId': outs[1]})
-        except Exception as e:
-            return jsonify({
-                'success': False,
-                'message': f'Failed at unit {len(issued)+1}: {str(e)}',
-                'issued': issued
-            }), 400
+    result, err_msg, status_code = _issue_fresh_units_tx(
+        ref_no=ref_no,
+        lot_id=lot_id,
+        student_id=student_id,
+        quantity=quantity,
+        user_name=user_name,
+        issue_date=issue_date,
+        split_events=True,
+    )
+    if err_msg:
+        return jsonify({'success': False, 'message': err_msg}), status_code
 
+    issued = result['units']
     AuditLog.create(
         action='ISSUE_BULK',
         entity_type='ISSUED',
         entity_id=issued[-1]['issueId'] if issued else '',
-        details=f'Issued {len(issued)} x {ref_no} to {student.name}',
+        details=f"Issued {len(issued)} x {ref_no} to {result['student_name']}",
         user_id=user.id if user else None,
         user_name=user_name,
     )

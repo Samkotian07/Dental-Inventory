@@ -169,6 +169,44 @@ class IssuedUnit:
 
         return units
 
+    @staticmethod
+    def allocate_unit_serials(cursor, ref_no, lot_no, count=1):
+        """Return `count` collision-free unit_serial strings across all lots sharing (ref_no, lot_no)."""
+        serial_prefix = f"{ref_no}-L{lot_no}-"
+        escaped_prefix = (
+            serial_prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        cursor.execute(
+            """SELECT unit_serial
+               FROM issued_units
+               WHERE (ref_no = %s AND lot_no = %s)
+                  OR unit_serial LIKE %s""",
+            (ref_no, lot_no, f"{escaped_prefix}%")
+        )
+        rows = cursor.fetchall() or []
+        existing_lower = set()
+        max_seq = 0
+        for row in rows:
+            serial = row['unit_serial'] if isinstance(row, dict) else row[0]
+            if not serial:
+                continue
+            existing_lower.add(serial.lower())
+            tail = serial.rsplit('-', 1)[-1]
+            if tail.isdigit():
+                max_seq = max(max_seq, int(tail))
+
+        allocated = []
+        seq = max_seq + 1
+        for _ in range(count):
+            candidate = f"{serial_prefix}{seq:02d}"
+            while candidate.lower() in existing_lower:
+                seq += 1
+                candidate = f"{serial_prefix}{seq:02d}"
+            existing_lower.add(candidate.lower())
+            allocated.append(candidate)
+            seq += 1
+        return allocated
+
     @classmethod
     def find_active_by_student(cls, student_id):
         if not student_id:

@@ -11,6 +11,13 @@ const PRESET_REASONS = [
   "Shipment adjustment",
 ];
 
+function formatLotDate(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return d.toLocaleDateString("en-US", { month: "short", day: "2-digit", year: "numeric" });
+}
+
 export default function EditItemModal({ item, onClose, onSave, onDelete, onAddLots }) {
   const lots = item?.lots && item.lots.length > 0 ? item.lots : [item];
   const [selectedLotId, setSelectedLotId] = useState(lots[0]?.lotId || lots[0]?.id || "");
@@ -85,11 +92,15 @@ export default function EditItemModal({ item, onClose, onSave, onDelete, onAddLo
               value={selectedLotId}
               onChange={(e) => handleSelectLot(e.target.value)}
             >
-              {lots.map((lot) => (
-                <option key={lot.lotId || lot.id} value={lot.lotId || lot.id}>
-                  Lot: {lot.lotNo || "Standard"} — ({Number(lot.quantity ?? lot.qty ?? 0)} units available)
-                </option>
-              ))}
+              {lots.map((lot) => {
+                const recd = lot.createdAt ? ` · Recd ${formatLotDate(lot.createdAt)}` : "";
+                const inv = lot.invoiceNo && lot.invoiceNo !== "-" ? ` · Inv ${lot.invoiceNo}` : "";
+                return (
+                  <option key={lot.lotId || lot.id} value={lot.lotId || lot.id}>
+                    Lot: {lot.lotNo || "Standard"}{recd}{inv} — ({Number(lot.quantity ?? lot.qty ?? 0)} units available)
+                  </option>
+                );
+              })}
             </select>
           </div>
         )}

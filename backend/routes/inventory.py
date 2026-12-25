@@ -299,6 +299,8 @@ def get_inventory():
     data = []
     for r in rows:
         exp = r.get('expiry_date')
+        created = r.get('lot_created_at')
+        created_str = created.isoformat() if hasattr(created, 'isoformat') else (str(created) if created else '')
         data.append({
             'refNo': r.get('ref_no'),
             'lotId': r.get('lot_id'),
@@ -314,6 +316,8 @@ def get_inventory():
             'lastUnitPrice': float(r['last_unit_price']) if r.get('last_unit_price') is not None else 0.0,
             'lastTotalValue': float(r['last_total_value']) if r.get('last_total_value') is not None else 0.0,
             'expiry': exp.isoformat() if hasattr(exp, 'isoformat') else (str(exp) if exp else ''),
+            'createdAt': created_str,
+            'lotCreatedAt': created_str,
             'isReturnable': bool(r.get('is_returnable')),
             'freshLocation': r.get('fresh_location'),
             'returnedLocation': r.get('returned_location'),
@@ -1470,16 +1474,15 @@ def receive_returned_stock():
             """, (issue_id, user_name))
 
         # 3. Create N issued_units rows with status returned_good
-        for i in range(1, qty + 1):
-            # Find next available sequence for this lot
-            cursor.execute("""
-                SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(unit_serial, '-', -1) AS UNSIGNED)), 0) + 1 AS next_seq
-                FROM issued_units WHERE lot_id = %s
-            """, (lot_id,))
-            seq_row = cursor.fetchone()
-            seq = seq_row['next_seq']
-            unit_serial = f"{ref_no}-L{lot_no}-{str(seq).zfill(2)}"
+        cursor.execute("""
+            SELECT lot_id FROM stock_lots
+            WHERE ref_no = %s AND lot_no = %s
+            ORDER BY lot_id ASC
+            FOR UPDATE
+        """, (ref_no, lot_no))
+        serials = IssuedUnit.allocate_unit_serials(cursor, ref_no, lot_no, qty)
 
+        for unit_serial in serials:
             cursor.execute("""
                 INSERT INTO issued_units
                   (unit_serial, lot_id, issue_id, ref_no, lot_no, product_name, category,

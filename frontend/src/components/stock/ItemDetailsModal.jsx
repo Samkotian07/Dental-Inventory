@@ -249,7 +249,16 @@ export default function ItemDetailsModal({ item, onClose }) {
                 <tbody>
                   {productUnits.map((unit) => (
                     <tr key={unit.lotId || unit.id}>
-                      <td className="unit-id">{unit.lotNo || unit.lotId || unit.id}</td>
+                      <td className="unit-id">
+                        <div>{unit.lotNo || unit.lotId || unit.id}</div>
+                        {(unit.createdAt || (unit.invoiceNo && unit.invoiceNo !== "-")) && (
+                          <div style={{ fontSize: "11px", color: "var(--ink-soft)", fontWeight: 400, marginTop: "2px" }}>
+                            {unit.createdAt ? `Recd ${formatDisplayDate(unit.createdAt)}` : ""}
+                            {unit.createdAt && unit.invoiceNo && unit.invoiceNo !== "-" ? " · " : ""}
+                            {unit.invoiceNo && unit.invoiceNo !== "-" ? `Inv ${unit.invoiceNo}` : ""}
+                          </div>
+                        )}
+                      </td>
                       <td>
                         {(() => {
                           const lotStatus = String(unit.lotStatus || unit.status || "open").toLowerCase();
